@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# List every open pull request authored by the signed-in GitHub user, across all
+# repositories, oldest first. Read-only.
+#
+# Usage: open-prs [owner/repo]
+#   With owner/repo, only that repository's PRs are printed.
+#
+# Output: one tab-separated line per PR:
+#   days_idle  repo#number  draft|ready  mergeable  ci  review  head_branch  url  title
+#     mergeable: MERGEABLE | CONFLICTING | UNKNOWN
+#     ci:        SUCCESS | FAILURE | ERROR | PENDING | EXPECTED | NONE
+#     review:    APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED | NONE
+set -euo pipefail
+
+only_repo="${1:-}"
+
+# shellcheck disable=SC2016
+query='
+query($endCursor: String) {
+  viewer {
+    pullRequests(states: OPEN, first: 100, after: $endCursor,
+                 orderBy: {field: UPDATED_AT, direction: ASC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title url isDraft updatedAt mergeable reviewDecision headRefName
+        repository { nameWithOwner isArchived }
+        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      }
+    }
+  }
+}'
+
+gh api graphql --paginate -f query="$query" --jq '
+  .data.viewer.pullRequests.nodes[]
+  | select(.repository.isArchived | not)
+  | [ ((now - (.updatedAt | fromdateiso8601)) / 86400 | floor),
+      "\(.repository.nameWithOwner)#\(.number)",
+      (if .isDraft then "draft" else "ready" end),
+      .mergeable,
+      (.commits.nodes[0].commit.statusCheckRollup.state // "NONE"),
+      (.reviewDecision // "NONE"),
+      .headRefName,
+      .url,
+      .title ]
+  | @tsv' |
+  if [ -n "$only_repo" ]; then
+    awk -F'\t' -v r="$only_repo#" 'index($2, r) == 1'
+  else
+    cat
+  fi | sort -t$'\t' -k1,1nr

@@ -1,58 +1,55 @@
 #!/bin/bash
 # Sync Skills Script
-# Creates symlinks from ~/.claude/skills/ to skills in this workspace
+# Symlinks the skills in this workspace into each agent harness.
+#
+#   Claude Code   ~/.claude/skills          every skill
+#   Codex         ~/.codex/skills           skills listed in shared-skills.txt
+#   Antigravity   ~/.gemini/config/skills   skills listed in shared-skills.txt
+#
+# T3 Code runs these harnesses, so it picks the skills up from them.
+# A target that exists and is not a symlink is never replaced.
 
 set -e
 
-# Get the script's directory
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 WORKSPACE_DIR="$(dirname "$SCRIPT_DIR")"
 SKILLS_DIR="$WORKSPACE_DIR/skills"
-CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
+SHARED_LIST="$SCRIPT_DIR/shared-skills.txt"
 
-echo "🔄 Syncing skills to Claude Code..."
-echo "   Source: $SKILLS_DIR"
-echo "   Target: $CLAUDE_SKILLS_DIR"
-echo ""
+is_shared() {
+    [ -f "$SHARED_LIST" ] && grep -v '^[[:space:]]*#' "$SHARED_LIST" | grep -qx "$1"
+}
 
-# Create ~/.claude/skills if it doesn't exist
-mkdir -p "$CLAUDE_SKILLS_DIR"
-
-# Find all skill directories (those containing SKILL.md)
-SKILLS_FOUND=0
-
-for skill_path in "$SKILLS_DIR"/*; do
-    if [ -d "$skill_path" ] && [ -f "$skill_path/SKILL.md" ]; then
-        skill_name=$(basename "$skill_path")
-        link_path="$CLAUDE_SKILLS_DIR/$skill_name"
-
-        # Remove existing symlink or directory
-        if [ -L "$link_path" ]; then
-            echo "   🔗 Updating symlink: $skill_name"
-            rm "$link_path"
-        elif [ -e "$link_path" ]; then
-            echo "   ⚠️  Warning: $skill_name exists but is not a symlink"
-            echo "      Please manually remove: $link_path"
-            continue
-        else
-            echo "   ➕ Creating symlink: $skill_name"
-        fi
-
-        # Create symlink
-        ln -s "$skill_path" "$link_path"
-        SKILLS_FOUND=$((SKILLS_FOUND + 1))
+link_skill() { # skill_path target_dir
+    local skill_name link_path
+    skill_name=$(basename "$1")
+    link_path="$2/$skill_name"
+    if [ -L "$link_path" ]; then
+        rm "$link_path"
+    elif [ -e "$link_path" ]; then
+        echo "   ⚠️  $skill_name exists in $2 and is not a symlink; left alone"
+        return 1
     fi
-done
+    ln -s "$1" "$link_path"
+}
 
-echo ""
-if [ $SKILLS_FOUND -eq 0 ]; then
-    echo "⚠️  No skills found in $SKILLS_DIR"
-    echo "   Skills must contain a SKILL.md file"
-else
-    echo "✅ Synced $SKILLS_FOUND skill(s)"
-fi
+sync_target() { # label target_dir all|shared
+    local label="$1" target="$2" mode="$3" count=0
+    echo "🔄 $label: $target"
+    mkdir -p "$target"
+    for skill_path in "$SKILLS_DIR"/*; do
+        [ -d "$skill_path" ] && [ -f "$skill_path/SKILL.md" ] || continue
+        if [ "$mode" = "shared" ] && ! is_shared "$(basename "$skill_path")"; then
+            continue
+        fi
+        if link_skill "$skill_path" "$target"; then
+            count=$((count + 1))
+        fi
+    done
+    echo "   ✅ $count skill(s) linked"
+    echo ""
+}
 
-echo ""
-echo "📋 Current skills in Claude Code:"
-ls -la "$CLAUDE_SKILLS_DIR" | grep '^l' || echo "   (none)"
-echo ""
+sync_target "Claude Code" "$HOME/.claude/skills" all
+sync_target "Codex" "$HOME/.codex/skills" shared
+sync_target "Antigravity" "$HOME/.gemini/config/skills" shared

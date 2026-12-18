@@ -55,7 +55,7 @@ mkdir skills/my-new-skill
 ## 🔧 Scripts
 
 - **setup.sh** - Initial workspace setup
-- **sync-skills.sh** - Sync skills to `~/.claude/skills/`
+- **sync-skills.sh** - Sync skills to `~/.claude/skills/`, and the skills listed in `scripts/shared-skills.txt` to Codex and Antigravity as well
 - **view-structure.sh** - Display folder structure
 
 ## 🔗 How It Works
