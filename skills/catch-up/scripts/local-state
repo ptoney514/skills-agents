@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Report the worktrees and leftover local branches of git repositories.
+# Read-only unless --fetch is given, which runs `git fetch --prune` first so that
+# "gone" (remote branch deleted, usually after a merge) is current.
+#
+# Usage: local-state [--fetch] [dir ...]
+#   Each dir is either a git repository or a folder whose direct children are
+#   checked. Default: the current directory.
+#
+# Output, tab-separated:
+#   WT      repo  worktree_path  branch  dirty_files  upstream(ok|gone|none)  days_since_commit
+#   BRANCH  repo  branch         upstream(gone)       days_since_commit       (gone branches with no worktree)
+#   REPO    repo  worktrees=N  branches=N  gone=N
+set -uo pipefail
+
+fetch=0
+dirs=()
+for a in "$@"; do
+  if [ "$a" = "--fetch" ]; then fetch=1; else dirs+=("$a"); fi
+done
+[ ${#dirs[@]} -eq 0 ] && dirs=(.)
+
+now=$(date +%s)
+
+upstream_state() { # repo branch
+  local track
+  track=$(git -C "$1" for-each-ref --format='%(upstream)|%(upstream:track)' "refs/heads/$2" 2>/dev/null)
+  case "$track" in
+    "|"*) echo none ;;
+    *"[gone]"*) echo gone ;;
+    *) echo ok ;;
+  esac
+}
+
+age_days() { # repo ref
+  local t
+  t=$(git -C "$1" log -1 --format=%ct "$2" 2>/dev/null) || { echo "?"; return; }
+  [ -n "$t" ] && echo $(((now - t) / 86400)) || echo "?"
+}
+
+report_repo() {
+  local repo="$1" name
+  name=$(basename "$repo")
+  [ "$fetch" -eq 1 ] && git -C "$repo" fetch --prune --quiet 2>/dev/null
+
+  local wt_count=0 path="" branch="" in_wt=" "
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*) path="${line#worktree }"; branch="(detached)" ;;
+      "branch "*) branch="${line#branch refs/heads/}" ;;
+      "")
+        if [ -n "$path" ]; then
+          wt_count=$((wt_count + 1))
+          local dirty up="none" age="?"
+          dirty=$(git -C "$path" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+          if [ "$branch" != "(detached)" ]; then
+            up=$(upstream_state "$repo" "$branch")
+            in_wt="$in_wt$branch "
+          fi
+          age=$(age_days "$path" HEAD)
+          printf 'WT\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$path" "$branch" "$dirty" "$up" "$age"
+          path=""
+        fi
+        ;;
+    esac
+  done < <(git -C "$repo" worktree list --porcelain 2>/dev/null; echo)
+
+  local b_count=0 gone=0 b
+  while IFS= read -r b; do
+    [ -z "$b" ] && continue
+    b_count=$((b_count + 1))
+    if [ "$(upstream_state "$repo" "$b")" = "gone" ]; then
+      gone=$((gone + 1))
+      case "$in_wt" in
+        *" $b "*) ;;
+        *) printf 'BRANCH\t%s\t%s\tgone\t%s\n' "$name" "$b" "$(age_days "$repo" "$b")" ;;
+      esac
+    fi
+  done < <(git -C "$repo" for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null)
+
+  printf 'REPO\t%s\tworktrees=%s\tbranches=%s\tgone=%s\n' "$name" "$wt_count" "$b_count" "$gone"
+}
+
+for d in "${dirs[@]}"; do
+  if git -C "$d" rev-parse --show-toplevel >/dev/null 2>&1 && [ -e "$d/.git" ]; then
+    report_repo "$d"
+  else
+    for sub in "$d"/*/; do
+      [ -d "${sub}.git" ] && report_repo "${sub%/}"
+    done
+  fi
+done
