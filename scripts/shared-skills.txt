@@ -1,3 +1,4 @@
 # Skills linked into every harness (Claude Code, Codex, Antigravity), one name
 # per line. Skills not listed here are linked into Claude Code only.
 catch-up
+project-spine
